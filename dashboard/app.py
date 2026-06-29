@@ -17,7 +17,7 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.append(str(SRC_DIR))
 
-from fetch_data import DEFAULT_TICKERS, fetch_adjusted_close, load_prices  # noqa: E402
+from fetch_data import DEFAULT_TICKERS, load_market_data  # noqa: E402
 from optimisation import (  # noqa: E402
     compare_equal_vs_optimised,
     efficient_frontier_simulation,
@@ -38,8 +38,15 @@ st.set_page_config(page_title="Portfolio Risk Analytics Dashboard", layout="wide
 
 
 @st.cache_data(show_spinner=False)
-def get_prices(tickers: tuple[str, ...], start: date, end: date) -> pd.DataFrame:
-    return fetch_adjusted_close(list(tickers), start=start, end=end)
+def get_market_data(tickers: tuple[str, ...], start: date, end: date, force_refresh: bool, allow_fallback: bool) -> tuple[pd.DataFrame, dict[str, object]]:
+    result = load_market_data(
+        list(tickers),
+        start=start,
+        end=end,
+        force_refresh=force_refresh,
+        allow_synthetic_fallback=allow_fallback,
+    )
+    return result.prices, result.metadata
 
 
 def pct(value: float) -> str:
@@ -73,6 +80,8 @@ def render_inputs() -> dict[str, object]:
         ["Equal weight", "Custom weights", "Max Sharpe optimisation", "Minimum volatility optimisation"],
     )
     custom_weights = st.sidebar.text_input("Custom weights", placeholder="Example: 0.25 0.20 0.15 0.15 0.15 0.10")
+    force_refresh = st.sidebar.checkbox("Force fresh yfinance download", value=False)
+    allow_fallback = st.sidebar.checkbox("Allow offline synthetic fallback", value=True)
     tickers = tuple(ticker.strip().upper() for ticker in tickers_text.replace(",", " ").split() if ticker.strip())
     return {
         "tickers": tickers or tuple(DEFAULT_TICKERS),
@@ -82,7 +91,23 @@ def render_inputs() -> dict[str, object]:
         "risk_free": float(risk_free),
         "method": method,
         "custom_weights": custom_weights,
+        "force_refresh": force_refresh,
+        "allow_fallback": allow_fallback,
     }
+
+
+def render_data_status(metadata: dict[str, object], prices: pd.DataFrame) -> None:
+    source = str(metadata.get("source", "unknown"))
+    source_label = "Live yfinance market data" if source == "yfinance" else "Offline synthetic fallback"
+    if source == "yfinance":
+        st.success(f"Data source: {source_label} | {len(prices):,} trading days | {len(prices.columns)} assets")
+    else:
+        st.warning(f"Data source: {source_label} | {len(prices):,} trading days | {len(prices.columns)} assets")
+    failed = metadata.get("failed_tickers", [])
+    if failed:
+        st.caption(f"Tickers with no usable data: {', '.join(failed)}")
+    if metadata.get("message"):
+        st.caption(str(metadata["message"]))
 
 
 def choose_weights(returns: pd.DataFrame, method: str, custom_weights: str, risk_free: float) -> tuple[pd.Series, dict[str, object] | None]:
@@ -128,15 +153,15 @@ def render_performance(prices: pd.DataFrame, summary: dict[str, object]) -> None
 
     cols = st.columns(2)
     with cols[0]:
-        st.plotly_chart(px.line(values, x="Date", y="Portfolio Value", title="Portfolio Value Over Time"), use_container_width=True)
-        st.plotly_chart(px.line(asset_cum, x="Date", y="Cumulative Return", color="Asset", title="Individual Asset Cumulative Returns"), use_container_width=True)
+        st.plotly_chart(px.line(values, x="Date", y="Portfolio Value", title="Portfolio Value Over Time"), width="stretch")
+        st.plotly_chart(px.line(asset_cum, x="Date", y="Cumulative Return", color="Asset", title="Individual Asset Cumulative Returns"), width="stretch")
     with cols[1]:
-        st.plotly_chart(px.line(port_cum, x="Date", y="Cumulative Return", title="Portfolio Cumulative Returns"), use_container_width=True)
+        st.plotly_chart(px.line(port_cum, x="Date", y="Cumulative Return", title="Portfolio Cumulative Returns"), width="stretch")
         if "SPY" in prices.columns:
             benchmark = benchmark_comparison(summary["portfolio_returns"], prices["SPY"])
             if not benchmark.empty:
                 bench_long = benchmark.melt("Date", var_name="Series", value_name="Cumulative Return")
-                st.plotly_chart(px.line(bench_long, x="Date", y="Cumulative Return", color="Series", title="Benchmark Comparison"), use_container_width=True)
+                st.plotly_chart(px.line(bench_long, x="Date", y="Cumulative Return", color="Series", title="Benchmark Comparison"), width="stretch")
         else:
             st.info("Add SPY to the ticker list to show benchmark comparison.")
 
@@ -152,13 +177,13 @@ def render_risk(summary: dict[str, object], risks: dict[str, object]) -> None:
 
     cols = st.columns(2)
     with cols[0]:
-        st.plotly_chart(px.area(drawdown, x="Date", y="Drawdown", title="Portfolio Drawdown"), use_container_width=True)
-        st.plotly_chart(px.line(rolling_vol, x="Date", y="Rolling Volatility", title="Rolling Volatility"), use_container_width=True)
+        st.plotly_chart(px.area(drawdown, x="Date", y="Drawdown", title="Portfolio Drawdown"), width="stretch")
+        st.plotly_chart(px.line(rolling_vol, x="Date", y="Rolling Volatility", title="Rolling Volatility"), width="stretch")
     with cols[1]:
-        st.plotly_chart(px.line(rolling_sharpe, x="Date", y="Rolling Sharpe", title="Rolling Sharpe Ratio"), use_container_width=True)
+        st.plotly_chart(px.line(rolling_sharpe, x="Date", y="Rolling Sharpe", title="Rolling Sharpe Ratio"), width="stretch")
         corr = risks["correlation_matrix"]
         fig = px.imshow(corr, text_auto=".2f", color_continuous_scale="RdBu_r", zmin=-1, zmax=1, title="Correlation Heatmap")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     var_table = pd.DataFrame(
         {
@@ -166,8 +191,8 @@ def render_risk(summary: dict[str, object], risks: dict[str, object]) -> None:
             "Value": [risks["historical_var"], risks["parametric_var"], risks["conditional_var"], risks["downside_deviation"]],
         }
     )
-    st.dataframe(var_table.style.format({"Value": "{:.2%}"}), use_container_width=True, hide_index=True)
-    st.dataframe(risks["worst_daily_returns"].style.format({"return": "{:.2%}"}), use_container_width=True, hide_index=True)
+    st.dataframe(var_table.style.format({"Value": "{:.2%}"}), width="stretch", hide_index=True)
+    st.dataframe(risks["worst_daily_returns"].style.format({"return": "{:.2%}"}), width="stretch", hide_index=True)
 
 
 def render_allocation(summary: dict[str, object], risks: dict[str, object]) -> None:
@@ -176,11 +201,11 @@ def render_allocation(summary: dict[str, object], risks: dict[str, object]) -> N
     weights.columns = ["Asset", "Weight"]
     cols = st.columns(2)
     with cols[0]:
-        st.plotly_chart(px.pie(weights, names="Asset", values="Weight", title="Portfolio Allocation"), use_container_width=True)
-        st.plotly_chart(px.bar(summary["asset_return_contribution"], x="asset", y="return_contribution", title="Asset Contribution to Return"), use_container_width=True)
+        st.plotly_chart(px.pie(weights, names="Asset", values="Weight", title="Portfolio Allocation"), width="stretch")
+        st.plotly_chart(px.bar(summary["asset_return_contribution"], x="asset", y="return_contribution", title="Asset Contribution to Return"), width="stretch")
     with cols[1]:
-        st.plotly_chart(px.bar(summary["asset_risk_contribution"], x="asset", y="risk_contribution", title="Asset Contribution to Risk"), use_container_width=True)
-        st.plotly_chart(px.bar(risks["risk_concentration"], x="asset", y="risk_concentration", title="Risk Concentration by Asset"), use_container_width=True)
+        st.plotly_chart(px.bar(summary["asset_risk_contribution"], x="asset", y="risk_contribution", title="Asset Contribution to Risk"), width="stretch")
+        st.plotly_chart(px.bar(risks["risk_concentration"], x="asset", y="risk_concentration", title="Risk Concentration by Asset"), width="stretch")
 
 
 def render_optimisation(returns: pd.DataFrame, selected_weights: pd.Series, risk_free: float) -> None:
@@ -199,7 +224,7 @@ def render_optimisation(returns: pd.DataFrame, selected_weights: pd.Series, risk
     )
     fig.add_trace(go.Scatter(x=[max_sharpe["expected_volatility"]], y=[max_sharpe["expected_return"]], mode="markers", marker={"size": 14, "color": "red"}, name="Max Sharpe"))
     fig.add_trace(go.Scatter(x=[min_vol["expected_volatility"]], y=[min_vol["expected_return"]], mode="markers", marker={"size": 14, "color": "green"}, name="Min Volatility"))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     cols = st.columns(3)
     for col, title, result in zip(cols, ["Selected Weights", "Max Sharpe Weights", "Minimum Volatility Weights"], [{"weights": selected_weights}, max_sharpe, min_vol]):
@@ -207,13 +232,13 @@ def render_optimisation(returns: pd.DataFrame, selected_weights: pd.Series, risk
             st.caption(title)
             weights = result["weights"].reset_index()
             weights.columns = ["Asset", "Weight"]
-            st.dataframe(weights.style.format({"Weight": "{:.2%}"}), use_container_width=True, hide_index=True)
+            st.dataframe(weights.style.format({"Weight": "{:.2%}"}), width="stretch", hide_index=True)
 
     st.dataframe(
         compare_equal_vs_optimised(returns, max_sharpe["weights"], risk_free).style.format(
             {"annualised_return": "{:.2%}", "annualised_volatility": "{:.2%}", "sharpe_ratio": "{:.2f}"}
         ),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -248,13 +273,20 @@ def main() -> None:
         st.stop()
 
     with st.spinner("Loading market data and calculating portfolio analytics..."):
-        prices = get_prices(inputs["tickers"], inputs["start"], inputs["end"])
+        prices, metadata = get_market_data(
+            inputs["tickers"],
+            inputs["start"],
+            inputs["end"],
+            inputs["force_refresh"],
+            inputs["allow_fallback"],
+        )
         prices = prices.dropna(axis=1, how="all").ffill().dropna()
         returns = daily_returns(prices)
         weights, _ = choose_weights(returns, inputs["method"], inputs["custom_weights"], inputs["risk_free"])
         summary = portfolio_summary(prices, weights, inputs["initial"], inputs["risk_free"])
         risks = risk_summary(summary["returns"], summary["weights"])
 
+    render_data_status(metadata, prices)
     render_summary(summary, risks)
     st.divider()
     render_performance(prices, summary)
@@ -276,7 +308,7 @@ def main() -> None:
                 "maximum_drawdown": "{:.2%}",
             }
         ),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
     st.divider()

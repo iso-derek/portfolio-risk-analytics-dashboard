@@ -26,7 +26,7 @@ This project turns asset price data into a practical analytics workflow for port
 
 ## Dataset And Data Source
 
-The project fetches historical adjusted close prices using `yfinance`.
+The project fetches historical adjusted close prices using `yfinance`. Version 1.0 now includes a dedicated market data pipeline that validates requested tickers, downloads adjusted close prices, caches the latest dataset, and records metadata about the data source.
 
 Default tickers:
 
@@ -36,8 +36,9 @@ Default tickers:
 - JPM
 - GS
 - BLK
+- SPY
 
-The default lookback period is at least three years. Users can enter custom tickers in the dashboard. If live downloads fail, the project can create synthetic fallback price data so the dashboard remains runnable for demonstrations.
+The default lookback period is at least three years. Users can enter custom tickers in the dashboard. If live downloads fail, the project can create synthetic fallback price data so the dashboard remains runnable for demonstrations. The dashboard clearly shows whether the current dataset came from live `yfinance` market data or the offline fallback.
 
 ## Project Structure
 
@@ -88,6 +89,12 @@ The fetch script saves market data to:
 data/raw/portfolio_prices.csv
 ```
 
+It also saves data source metadata to:
+
+```text
+data/raw/portfolio_prices_metadata.json
+```
+
 The dashboard automatically calls the metrics, risk, and optimisation modules.
 
 ## Dashboard Features
@@ -104,6 +111,13 @@ Users can choose tickers, start date, end date, initial investment amount, risk-
 - Custom weights
 - Max Sharpe optimisation
 - Minimum volatility optimisation
+
+The sidebar also includes:
+
+- Force fresh yfinance download
+- Allow offline synthetic fallback
+
+These controls make the data pipeline explicit for reviewers and allow the project to run both online and offline.
 
 ### Portfolio Performance
 
@@ -138,6 +152,14 @@ The optimisation section shows maximum Sharpe and minimum volatility portfolios,
 ## Model And Optimisation Approach
 
 This project uses classical portfolio analytics rather than predictive investment advice. Optimisation is performed using `scipy.optimize` with long-only weights constrained between 0% and 100%, and total weights constrained to 100%.
+
+Market data methodology:
+
+- `src/fetch_data.py` normalises ticker input.
+- The pipeline downloads adjusted close prices through `yfinance`.
+- Failed tickers are tracked in metadata.
+- Cleaned prices are forward-filled and cached locally.
+- Offline fallback data is available for demos but is labelled clearly in the dashboard.
 
 Implemented approaches:
 
